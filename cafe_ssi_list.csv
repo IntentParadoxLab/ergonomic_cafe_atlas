@@ -1,3 +1,4 @@
 name,maps_link,lat,lng,area,venue_type,seat_material,backrest_type,noise_level,comfort_rating,max_time,n_responses,ssi,note
-Helen's Place,https://share.google/LT8h21KqyC7xqCBKG,12.951,77.6998,,Cafe,Cushion,Cushion,3,3,2h,1,,
-Terrabites,https://share.google/PGsk6A7WEQNWmtI03,12.9344,77.6263,,Cafe,Sofa,Cushion,2,3.5,2h,1,,
+Helen's Place,https://share.google/LT8h21KqyC7xqCBKG,12.951,77.6998,,Cafe,cushioned,cushioned,3,3,2h,1,,
+Terrabites,https://share.google/PGsk6A7WEQNWmtI03,12.9344,77.6263,,Cafe,sofa,cushioned,2,3.5,2h,1,,
+Cafe Azzure,https://maps.app.goo.gl/VwPCrWQqhn2dL21M6,12.9751,77.6076,,Cafe,sofa,cushioned,2.5,4,3h,1,,
