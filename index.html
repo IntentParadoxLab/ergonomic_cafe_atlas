@@ -303,9 +303,10 @@ function popupFor(p) {
 function render(places, skipped) {
   const layer = L.featureGroup().addTo(map);
   places.forEach(p => {
+    const markerSsi = p.ssi === null ? "" : String(Math.round(p.ssi));
     const icon = L.divIcon({
       className: "", iconSize: [30, 36], iconAnchor: [15, 34], popupAnchor: [0, -30],
-      html: '<div class="pin ' + colourClass(p.band) + '"><span>' + (p.band === null ? "" : p.band) + "</span></div>"
+      html: '<div class="pin ' + colourClass(p.band) + '"><span>' + markerSsi + "</span></div>"
     });
     L.marker([p.lat, p.lng], { icon, title: p.name, alt: p.name, keyboard: true }).bindPopup(popupFor(p), { maxWidth: 260 }).addTo(layer);
   });
