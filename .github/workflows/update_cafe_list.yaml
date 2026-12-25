@@ -19,11 +19,32 @@ jobs:
         env:
           SHEET_URL: ${{ secrets.CAFE_LIST_CSV_URL }}
         run: |
-          curl -L -s "$SHEET_URL" -o cafe_ssi_list.csv
+          if [ -z "${SHEET_URL:-}" ]; then
+            echo "CAFE_LIST_CSV_URL is not available to this workflow (secret missing, empty, or blocked by repository/environment policy)." >&2
+            exit 1
+          fi
+
+          temp_file="$(mktemp)"
+          trap 'rm -f "$temp_file"' EXIT
+          curl --fail --location --retry 3 --retry-all-errors \
+            --show-error --output "$temp_file" "$SHEET_URL"
+
+          test -s "$temp_file"
+          if ! head -n 1 "$temp_file" | tr -d '\r' | grep -q 'name,maps_link,'; then
+            echo "Downloaded file is not the expected CSV (check that CAFE_LIST_CSV_URL is a public CSV export/published URL)." >&2
+            exit 1
+          fi
+          mv "$temp_file" cafe_ssi_list.csv
+          trap - EXIT
 
       - name: Commit and push updated data
         run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@https://github.com"
           git add cafe_ssi_list.csv
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Weekly cafe list update" && git push)
+          if git diff --cached --quiet; then
+            echo "Cafe list is unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Weekly cafe list update"
+          git push
