@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Soft Seat Map</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root {
+    --ink: #1f2933;
+    --ink-soft: #52606d;
+    --paper: #ffffff;
+    --line: #d9dee3;
+    --soft: #2f855a;    /* comfortable seating */
+    --medium: #b7791f;  /* okay */
+    --hard: #c53030;    /* hard seating */
+    --none: #3e4c59;    /* not rated yet */
+    --focus: #1c64f2;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color: var(--ink); }
+  #map { position: absolute; inset: 0; }
+
+  .chip {
+    position: absolute; z-index: 800; background: var(--paper); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 12px; font-size: 13px; line-height: 1.35;
+    box-shadow: 0 1px 4px rgba(31, 41, 51, .12);
+  }
+  #status { left: 12px; bottom: 28px; max-width: calc(100% - 100px); color: var(--ink-soft); }
+  #status[hidden] { display: none; }
+  #legend { left: 12px; top: 12px; }
+  #legend[hidden] { display: none; }
+  #legend strong { display: block; margin-bottom: 4px; font-size: 13px; }
+  #legend div { display: flex; align-items: center; gap: 8px; }
+  #legend i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  #reset {
+    right: 12px; bottom: 28px; cursor: pointer; font: inherit; font-size: 13px; color: var(--ink);
+  }
+  #reset:hover { background: #f4f6f8; }
+  #reset:focus-visible, .leaflet-container a:focus-visible, .pin:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+  .pin {
+    width: 30px; height: 30px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
+    border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+    display: flex; align-items: center; justify-content: center; margin: 0;
+  }
+  .pin span { transform: rotate(45deg); color: #fff; font-weight: 700; font-size: 13px; }
+  .pin.c-soft { background: var(--soft); }
+  .pin.c-medium { background: var(--medium); }
+  .pin.c-hard { background: var(--hard); }
+  .pin.c-none { background: var(--none); }
+
+  .popup h2 { margin: 0 0 2px; font-size: 16px; line-height: 1.25; }
+  .popup .area { margin: 0 0 6px; color: var(--ink-soft); font-size: 13px; }
+  .popup .ssi { margin: 0 0 2px; font-size: 14px; font-weight: 700; }
+  .popup .basis { margin: 0 0 8px; font-size: 12px; color: var(--ink-soft); }
+  .popup dl { margin: 0 0 8px; font-size: 13px; line-height: 1.45; display: grid; grid-template-columns: auto 1fr; gap: 1px 10px; }
+  .popup dt { color: var(--ink-soft); }
+  .popup dd { margin: 0; }
+  .popup .note { margin: 0 0 8px; font-size: 13px; line-height: 1.4; }
+  .popup a.open { font-size: 13px; font-weight: 600; color: var(--focus); }
+  .leaflet-popup-content { margin: 12px 14px; }
+</style>
+</head>
+<body>
+<div id="map" role="application" aria-label="Map of cafes"></div>
+<div id="legend" class="chip" hidden>
+  <strong>Soft Seat Index (0 to 100)</strong>
+  <div><i style="background:var(--soft)"></i> 63 and above, soft</div>
+  <div><i style="background:var(--medium)"></i> 38 to 62, okay</div>
+  <div><i style="background:var(--hard)"></i> Below 38, hard</div>
+</div>
+<div id="status" class="chip" hidden></div>
+<button id="reset" class="chip" type="button">Show all places</button>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+/* ============ SETTINGS: the only part you need to edit ============ */
+const CONFIG = {
+  // Load venue data from a CSV next to this HTML file.
+  // Leave it empty to see two demo places.
+  csvUrl: "./cafe_ssi_list.csv",
+
+  // Paste your free CARTO basemap key between the quotes (get it at https://carto.com/basemaps).
+  // Leave it empty to use the standard OpenStreetMap background instead.
+  cartoKey: "cb1_5uu4_1_5158ce513403410881d22ee7",
+
+  center: [12.9716, 77.5946],   // Bengaluru
+  zoom: 12
+};
+
+// How the Soft Seat Index (SSI, 0 to 100) is worked out. Change the numbers to tune it.
+// SSI = 100 x (0.50 x Comfort + 0.25 x Endurance + 0.25 x Design). Noise is shown but NOT scored.
+const SSI = {
+  weights: { comfort: 0.50, endurance: 0.25, design: 0.25 },
+  material: { metal: 0, plastic: 0.1, wood: 0.2, mixed: 0.5, cushioned: 0.85, sofa: 1 },
+  backrest: { none: 0, hard: 0.3, cushioned: 1 },
+  time: { "<30m": 0, "1h": 1 / 3, "2h": 2 / 3, "3+h": 1 },
+  priorWeight: 4   // only used when a row has n_responses but no ssi: pulls small samples toward the average
+};
+/* ================================================================== */
+
+/* CSV columns (one row per venue; headers can be in any order):
+   name, maps_link, lat, lng, area, venue_type, seat_material, backrest_type, noise_level,
+   comfort_rating, max_time, n_responses, ssi, note
+   If the ssi column is filled, the page uses it.
+   If it is blank, the page works it out from the fields above. */
+
+const DEMO_CSV = [
+  "name,maps_link,lat,lng,area,venue_type,seat_material,backrest_type,noise_level,comfort_rating,max_time,n_responses,ssi,note",
+  "Demo: Sofa Cafe,https://www.google.com/maps/search/?api=1&query=Cubbon+Park+Bengaluru,12.9763,77.5929,Central,Café,Sofa,Cushioned,2,4.6,3+h,12,,Demo place. Set csvUrl in index.html to a repository CSV.",
+  "Demo: Steel Stool Bar,https://www.google.com/maps/search/?api=1&query=Lalbagh+Botanical+Garden,12.9507,77.5848,South,Bar & Brewery,Metal,None,5,1.8,<30m,4,,Demo place."
+].join("\n");
+
+/* ---------- CSV parsing (handles quotes, commas in cells, line breaks) ---------- */
+function parseCSV(text) {
+  const rows = []; let row = [], cell = "", inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else { inQuotes = false; } }
+      else { cell += ch; }
+    } else if (ch === '"') { inQuotes = true; }
+    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell); cell = ""; rows.push(row); row = [];
+    } else { cell += ch; }
+  }
+  if (cell.length || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(c => String(c).trim() !== ""));
+}
+
+function norm(h) { return String(h).trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""); }
+
+// Finds a value by header name. Also matches long Google Form headers that START with the name,
+// e.g. "Comfort Rating (2-hr stay, 1=not comfortable...)" is found by "comfort_rating".
+function pick(obj, keys) {
+  for (const k of keys) { if (obj[k] !== undefined && String(obj[k]).trim() !== "") return String(obj[k]).trim(); }
+  for (const k of keys) {
+    for (const h in obj) { if (h.startsWith(k + "_") && String(obj[h]).trim() !== "") return String(obj[h]).trim(); }
+  }
+  return "";
+}
+
+/* ---------- Soft Seat Index ---------- */
+function normMaterial(v) {
+  const t = String(v).toLowerCase();
+  for (const k of ["sofa", "cushion", "wood", "metal", "plastic", "mixed"]) { if (t.indexOf(k) === 0) return k === "cushion" ? "cushioned" : k; }
+  return "";
+}
+function normBackrest(v) {
+  const t = String(v).toLowerCase();
+  if (t.indexOf("cushion") === 0) return "cushioned";
+  if (t.indexOf("hard") === 0) return "hard";
+  if (t.indexOf("none") === 0 || t.indexOf("no ") === 0 || t.indexOf("stool") === 0 || t.indexOf("bench") === 0) return "none";
+  return "";
+}
+function normTime(v) {
+  const t = String(v).toLowerCase().replace(/\s+/g, "");
+  if (!t) return "";
+  if (t.indexOf("<30") === 0 || t.indexOf("30") === 0 || t.indexOf("less") === 0) return "<30m";
+  if (t.indexOf("3") === 0) return "3+h";
+  if (t.indexOf("2") === 0) return "2h";
+  if (t.indexOf("1") === 0) return "1h";
+  return "";
+}
+
+// Raw SSI for one row, 0 to 100, or null if there is nothing to score.
+// Missing pieces are skipped and the remaining weights are scaled up, so a half-filled row still gets a fair score.
+function rawSSI(p) {
+  const parts = [];
+  if (p.comfort !== null) parts.push([SSI.weights.comfort, (Math.max(1, Math.min(5, p.comfort)) - 1) / 4]);
+  const tk = normTime(p.maxTime);
+  if (tk) parts.push([SSI.weights.endurance, SSI.time[tk]]);
+  const d = [];
+  const mk = normMaterial(p.seatMaterial), bk = normBackrest(p.backrest);
+  if (mk) d.push(SSI.material[mk]);
+  if (bk) d.push(SSI.backrest[bk]);
+  if (d.length) parts.push([SSI.weights.design, d.reduce((a, b) => a + b, 0) / d.length]);
+  if (!parts.length) return null;
+  const wsum = parts.reduce((a, x) => a + x[0], 0);
+  return 100 * parts.reduce((a, x) => a + x[0] * x[1], 0) / wsum;
+}
+
+function bandOf(ssi) { return ssi === null ? null : Math.max(1, Math.min(5, Math.round(1 + ssi / 25))); }
+function confidenceLabel(n) {
+  if (n === null) return "";
+  if (n < 3) return "very early (" + n + (n === 1 ? " response" : " responses") + ")";
+  if (n < 10) return "early (" + n + " responses)";
+  return "solid (" + n + " responses)";
+}
+
+function rowsToPlaces(rows) {
+  if (!rows.length) return { places: [], skipped: 0 };
+  const headers = rows[0].map(norm);
+  const places = []; let skipped = 0;
+  rows.slice(1).forEach(r => {
+    const o = {}; headers.forEach((h, i) => { o[h] = r[i] === undefined ? "" : r[i]; });
+    const name = pick(o, ["name", "place", "cafe"]);
+    if (!name) return;
+    const latRaw = pick(o, ["lat", "latitude"]);
+    let lat = parseFloat(latRaw);
+    let lng = parseFloat(pick(o, ["lng", "lon", "long", "longitude"]));
+    if (isNaN(lng) && /[,\s]/.test(latRaw)) {          // "12.93, 77.62" pasted into the lat cell
+      const both = latRaw.split(/[,\s]+/).filter(Boolean); lat = parseFloat(both[0]); lng = parseFloat(both[1]);
+    }
+    if ((isNaN(lat) || isNaN(lng)) && pick(o, ["latlng", "coordinates"])) {
+      const parts = pick(o, ["latlng", "coordinates"]).split(/[,\s]+/).filter(Boolean);
+      lat = parseFloat(parts[0]); lng = parseFloat(parts[1]);
+    }
+    if (isNaN(lat) || isNaN(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) { skipped++; return; }
+    const num = v => { const x = parseFloat(v); return isNaN(x) ? null : x; };
+    places.push({
+      name, lat, lng,
+      link: pick(o, ["maps_link", "google_maps", "link", "url"]),
+      area: pick(o, ["area", "neighbourhood", "neighborhood"]),
+      venueType: pick(o, ["venue_type", "type"]),
+      seatMaterial: pick(o, ["seat_material", "material"]),
+      backrest: pick(o, ["backrest_type", "backrest"]),
+      noise: num(pick(o, ["noise_level", "noise"])),
+      comfort: num(pick(o, ["comfort_rating", "comfort", "rating"])),
+      maxTime: pick(o, ["max_time", "time"]),
+      n: num(pick(o, ["n_responses", "responses", "n"])),
+      ssiGiven: num(pick(o, ["ssi", "soft_seat_index"])),
+      note: pick(o, ["note", "notes", "comment"])
+    });
+  });
+
+  // Final SSI: use the CSV's own number if present, otherwise work it out (with a small-sample adjustment).
+  places.forEach(p => { p.raw = p.ssiGiven !== null ? p.ssiGiven : rawSSI(p); });
+  const scored = places.filter(p => p.raw !== null);
+  const overall = scored.length ? scored.reduce((a, p) => a + p.raw, 0) / scored.length : 0;
+  places.forEach(p => {
+    if (p.raw === null) { p.ssi = null; }
+    else if (p.ssiGiven === null && p.n !== null && p.n >= 0) { p.ssi = (p.n * p.raw + SSI.priorWeight * overall) / (p.n + SSI.priorWeight); }
+    else { p.ssi = p.raw; }
+    p.band = bandOf(p.ssi);
+  });
+  return { places, skipped };
+}
+
+/* ---------- Map ---------- */
+const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const map = L.map("map", { zoomControl: true, zoomAnimation: !reduceMotion, fadeAnimation: !reduceMotion, markerZoomAnimation: !reduceMotion })
+  .setView(CONFIG.center, CONFIG.zoom);
+if (CONFIG.cartoKey) {
+  // CARTO "Voyager" basemap. The attribution below must stay visible on the map.
+  L.tileLayer("https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png?key=" + encodeURIComponent(CONFIG.cartoKey), {
+    maxNativeZoom: 18,
+    maxZoom: 20,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, &copy; <a href="https://carto.com/attribution/" target="_blank" rel="noopener">CARTO</a>'
+  }).addTo(map);
+} else {
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
+  }).addTo(map);
+}
+
+let bounds = null;
+const statusEl = document.getElementById("status");
+function setStatus(msg) { statusEl.textContent = msg; statusEl.hidden = !msg; }
+
+function colourClass(b) { return b === null ? "c-none" : b >= 4 ? "c-soft" : b === 3 ? "c-medium" : "c-hard"; }
+function safeUrl(u) { return /^https?:\/\//i.test(u) ? u : ""; }
+
+function noiseLabel(n) { return n <= 2 ? "calm" : n === 3 ? "moderate" : "loud"; }
+function titleCase(t) { return t.replace(/\w\S*/g, w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()); }
+
+function popupFor(p) {
+  const box = document.createElement("div"); box.className = "popup";
+  const h = document.createElement("h2"); h.textContent = p.name; box.appendChild(h);
+  if (p.area) { const a = document.createElement("p"); a.className = "area"; a.textContent = p.area; box.appendChild(a); }
+  if (p.ssi !== null) {
+    const s1 = document.createElement("p"); s1.className = "ssi"; s1.textContent = "Soft Seat Index: " + Math.round(p.ssi) + " / 100"; box.appendChild(s1);
+    if (p.n !== null) { const s2 = document.createElement("p"); s2.className = "basis"; s2.textContent = "Based on " + confidenceLabel(p.n); box.appendChild(s2); }
+  } else {
+    const s1 = document.createElement("p"); s1.className = "basis"; s1.textContent = "Not rated yet"; box.appendChild(s1);
+  }
+  const details = [];
+  if (p.venueType) details.push(["Venue", p.venueType]);
+  const seat = [p.seatMaterial ? titleCase(p.seatMaterial) : "", p.backrest ? titleCase(p.backrest) + " backrest" : ""].filter(Boolean).join(", ");
+  if (seat) details.push(["Seat", seat]);
+  if (p.comfort !== null) details.push(["Comfort (2 hr)", (Math.round(p.comfort * 10) / 10) + " / 5"]);
+  if (p.maxTime) details.push(["Can stay", p.maxTime]);
+  if (p.noise !== null) details.push(["Noise", (Math.round(p.noise * 10) / 10) + " / 5 (" + noiseLabel(Math.round(p.noise)) + ")"]);
+  if (details.length) {
+    const dl = document.createElement("dl");
+    details.forEach(d => { const dt = document.createElement("dt"); dt.textContent = d[0]; const dd = document.createElement("dd"); dd.textContent = d[1]; dl.appendChild(dt); dl.appendChild(dd); });
+    box.appendChild(dl);
+  }
+  if (p.note) { const n = document.createElement("p"); n.className = "note"; n.textContent = p.note; box.appendChild(n); }
+  const link = document.createElement("a"); link.className = "open"; link.target = "_blank"; link.rel = "noopener";
+  link.href = safeUrl(p.link) || "https://www.google.com/maps/search/?api=1&query=" + p.lat + "," + p.lng;
+  link.textContent = "Open in Google Maps";
+  box.appendChild(link);
+  return box;
+}
+
+function render(places, skipped) {
+  const layer = L.featureGroup().addTo(map);
+  places.forEach(p => {
+    const icon = L.divIcon({
+      className: "", iconSize: [30, 36], iconAnchor: [15, 34], popupAnchor: [0, -30],
+      html: '<div class="pin ' + colourClass(p.band) + '"><span>' + (p.band === null ? "" : p.band) + "</span></div>"
+    });
+    L.marker([p.lat, p.lng], { icon, title: p.name, alt: p.name, keyboard: true }).bindPopup(popupFor(p), { maxWidth: 260 }).addTo(layer);
+  });
+  if (places.length) { bounds = layer.getBounds(); map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 }); }
+  document.getElementById("legend").hidden = !places.some(p => p.ssi !== null);
+  let msg = places.length + (places.length === 1 ? " place" : " places");
+  if (skipped) msg += ". " + skipped + (skipped === 1 ? " row is" : " rows are") + " missing coordinates.";
+  setStatus(msg);
+}
+
+document.getElementById("reset").addEventListener("click", () => {
+  if (bounds) map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 }); else map.setView(CONFIG.center, CONFIG.zoom);
+});
+
+async function load() {
+  try {
+    let csv = DEMO_CSV;
+    if (CONFIG.csvUrl) {
+      setStatus("CSV configured, fetching " + CONFIG.csvUrl);
+      const url = CONFIG.csvUrl;
+      const res = await fetch(url);
+      setStatus("Fetched CSV, status " + res.status + "...");
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      csv = await res.text();
+    }
+    const { places, skipped } = rowsToPlaces(parseCSV(csv));
+    if (!places.length) { setStatus("No places with coordinates yet. Check the lat and lng columns in your CSV."); return; }
+    render(places, skipped);
+  } catch (e) {
+    setStatus(" Error: " + e.message);
+  }
+}
+load();
+</script>
+</body>
+</html>
