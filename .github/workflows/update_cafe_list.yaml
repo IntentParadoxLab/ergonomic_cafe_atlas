@@ -1,0 +1,29 @@
+name: Weekly Cafe Data Sync
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'  # Runs every Monday at 06:00 UTC
+  workflow_dispatch:      # Lets you trigger updates manually anytime
+
+permissions:
+  contents: write
+
+jobs:
+  update-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download latest Google Sheet as CSV
+        env:
+          SHEET_URL: ${{ secrets.CAFE_LIST_CSV_URL }}
+        run: |
+          curl -L -s "$SHEET_URL" -o cafe_ssi_list.csv
+
+      - name: Commit and push updated data
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@https://github.com"
+          git add cafe_ssi_list.csv
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Weekly cafe list update" && git push)
