@@ -243,8 +243,9 @@ function rowsToPlaces(rows) {
 
 /* ---------- Map ---------- */
 const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-const map = L.map("map", { zoomControl: true, zoomAnimation: !reduceMotion, fadeAnimation: !reduceMotion, markerZoomAnimation: !reduceMotion })
+const map = L.map("map", { zoomControl: false, zoomAnimation: !reduceMotion, fadeAnimation: !reduceMotion, markerZoomAnimation: !reduceMotion })
   .setView(CONFIG.center, CONFIG.zoom);
+L.control.zoom({ position: "topright" }).addTo(map);
 if (CONFIG.cartoKey) {
   // CARTO "Voyager" basemap. The attribution below must stay visible on the map.
   L.tileLayer("https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png?key=" + encodeURIComponent(CONFIG.cartoKey), {
